@@ -1,0 +1,221 @@
+! ============================================================
+! SECURITY ADD-ONS - AAA (RADIUS), NTP, SYSLOG
+! Project 300 - Network Security (Tyler)
+!
+! These are ADDITIONS to the existing device configs. They do not
+! replace anything Adam built - they layer AAA login, time sync and
+! central logging on top of the working topology.
+!
+! Addresses follow the network README:
+!   RADIUS server : 192.168.10.10  (prototype stand-in; final VM .30)
+!   Syslog server : 192.168.10.10  (prototype; target = host in VLAN 30)
+!   NTP master    : RTR-EDGE       (prototype; target = Windows DC / AD)
+!
+! HOW TO USE
+!   On each device: enable -> configure terminal -> paste that
+!   device's block -> verify -> write memory.
+!   Do the IOS devices first (SW-01, RTR-CORE, RTR-EDGE), then FW-01.
+!
+! SItE NOTE: Keep a local admin account on every device BEFORE enabling
+! AAA, or a RADIUS outage locks everyone out. Adam's configs already set
+! "username admin privilege 15 secret ..." - leave it in place; the
+! "local" fallback below relies on it.
+!
+! NOTE: RadiusKey123! and Cisco123! are PLACEHOLDERS. Change them and do
+! not commit real secrets to the repo.
+!
+! PACKET TRACER SYNTAX: if PT rejects the "radius server RAD-01 / address
+! ipv4 ..." block (the 2960 is the fussiest), use the legacy one-liner
+! instead, on the same device:
+!   radius-server host 192.168.10.10 auth-port 1812 acct-port 1813 key RadiusKey123!
+! If PT rejects the "aaa authorization" or "aaa accounting" lines, drop
+! them - authentication is the core thing to demonstrate; accounting is
+! best shown on the physical rack.
+! ============================================================
+
+
+! ############################################################
+! SW-01  (Catalyst 2960 - IOS)
+! ############################################################
+! ---------------------- BEGIN ----------------------
+aaa new-model
+!
+radius server RAD-01
+ address ipv4 192.168.10.10 auth-port 1812 acct-port 1813
+ key RadiusKey123!
+!
+! VTY logins use RADIUS, fall back to local if RADIUS is unreachable
+aaa authentication login VTY-AUTH group radius local
+! Console stays local-only so a RADIUS outage never locks the console
+aaa authentication login CON-AUTH local
+aaa authorization exec default group radius local
+aaa accounting exec default start-stop group radius
+!
+! Source RADIUS from the switch management SVI (192.168.30.3).
+! SERVERS-IN already permits server -> VLAN 30 for 1812/1813.
+ip radius source-interface Vlan30
+!
+line con 0
+ login authentication CON-AUTH
+line vty 0 15
+ login authentication VTY-AUTH
+ transport input ssh
+!
+! ---- NTP ----
+ntp server 192.168.30.1
+!
+! ---- Syslog ----
+service timestamps log datetime msec
+service timestamps debug datetime msec
+logging host 192.168.10.10
+logging trap informational
+logging source-interface Vlan30
+! ----------------------- END -----------------------
+! VERIFY: show run | section aaa ; debug radius (brief) ; show ntp status ; show logging
+
+
+! ############################################################
+! RTR-CORE  (Cisco 2911 - IOS)
+! ############################################################
+! ---------------------- BEGIN ----------------------
+aaa new-model
+!
+radius server RAD-01
+ address ipv4 192.168.10.10 auth-port 1812 acct-port 1813
+ key RadiusKey123!
+!
+aaa authentication login VTY-AUTH group radius local
+aaa authentication login CON-AUTH local
+aaa authorization exec default group radius local
+aaa accounting exec default start-stop group radius
+!
+! Source RADIUS from loopback0 (2.2.2.2) - SERVERS-IN explicitly
+! permits server -> 2.2.2.2 for 1812/1813, so this matches Adam's ACL.
+ip radius source-interface loopback0
+!
+line con 0
+ login authentication CON-AUTH
+line vty 0 15
+ login authentication VTY-AUTH
+ transport input ssh
+!
+! ---- NTP (sync to RTR-EDGE, serve the LAN once synced) ----
+ntp server 10.0.1.1
+!
+! ---- Syslog ----
+service timestamps log datetime msec
+service timestamps debug datetime msec
+logging host 192.168.10.10
+logging trap informational
+logging source-interface loopback0
+! ----------------------- END -----------------------
+! VERIFY: show run | section aaa ; show ntp associations ; show logging
+
+
+! ############################################################
+! RTR-EDGE  (Cisco 2911 - IOS)  -- also the NTP master
+! ############################################################
+! ---------------------- BEGIN ----------------------
+aaa new-model
+!
+radius server RAD-01
+ address ipv4 192.168.10.10 auth-port 1812 acct-port 1813
+ key RadiusKey123!
+!
+aaa authentication login VTY-AUTH group radius local
+aaa authentication login CON-AUTH local
+aaa authorization exec default group radius local
+aaa accounting exec default start-stop group radius
+!
+ip radius source-interface loopback0
+!
+line con 0
+ login authentication CON-AUTH
+line vty 0 15
+ login authentication VTY-AUTH
+ transport input ssh
+!
+! ---- NTP master for the prototype (stratum 3) ----
+ntp master 3
+!
+! ---- Syslog ----
+service timestamps log datetime msec
+service timestamps debug datetime msec
+logging host 192.168.10.10
+logging trap informational
+logging source-interface loopback0
+! ----------------------- END -----------------------
+! VERIFY: show ntp status (should show "reference is ... stratum 3") ; show logging
+
+
+! ############################################################
+! FW-01  (ASA 5506-X - ASA syntax, NOT IOS)
+! ############################################################
+! ---------------------- BEGIN ----------------------
+! Local fallback account. The "LOCAL" method below needs a username, and
+! Adam's FW-01 config has only an enable password - without this the
+! fallback would fail and a RADIUS outage would lock you out of the ASA.
+username admin password Cisco123! privilege 15
+!
+aaa-server RAD protocol radius
+aaa-server RAD (inside) host 192.168.10.10
+ key RadiusKey123!
+ authentication-port 1812
+ accounting-port 1813
+!
+! Enable SSH management FIRST. Adam's FW-01 config never sets up SSH, so
+! without these lines "aaa authentication ssh console" has nothing to act
+! on. Allow SSH in from the management VLAN and the core transit.
+ssh 192.168.30.0 255.255.255.0 inside
+ssh 10.0.1.0 255.255.255.252 inside
+ssh version 2
+!
+! SSH + enable auth via RADIUS, fall back to the local database
+aaa authentication ssh console RAD LOCAL
+aaa authentication enable console RAD LOCAL
+!
+! ---- NTP (sync to RTR-EDGE inside transit) ----
+ntp server 10.0.2.1
+!
+! ---- Syslog ----
+logging enable
+logging timestamp
+logging host inside 192.168.10.10
+logging trap informational
+! ----------------------- END -----------------------
+! RUN BY HAND after the paste (ASA SSH key):
+!   crypto key generate rsa modulus 2048
+! VERIFY: show run aaa-server ; show ssh ; show ntp status ; show logging | include Trap
+!
+! NOTE: FW-01's INSIDE-OUT ACL permits only DNS/HTTP/HTTPS/ICMP for
+! through-traffic. RADIUS, NTP and syslog here are originated BY the ASA
+! itself, so they are not subject to that ACL - but if PT's ASA model is
+! strict about return traffic, confirm the replies come back.
+
+
+! ############################################################
+! COORDINATION NOTES  (for Adam / the team)
+! ############################################################
+!
+! 1. RADIUS reachability vs SERVERS-IN ACL:
+!    SERVERS-IN ends in "permit ip any any", so RADIUS replies from the
+!    server currently pass regardless. The explicit 1812/1813 permits
+!    already cover RTR-CORE (2.2.2.2) and the management VLAN (SW-01).
+!    IF that trailing "permit ip any any" is ever tightened, add explicit
+!    permits for each NAS source the devices use (loopbacks 1.1.1.1 /
+!    2.2.2.2, FW inside 10.0.2.2).
+!
+! 2. When the dedicated RADIUS VM moves to 192.168.10.30:
+!    - change "address ipv4 192.168.10.10" -> .30 on every device
+!    - update Adam's SERVERS-IN host entries from .10 -> .30
+!
+! 3. Syslog/NTP server side (Colin / Linux box):
+!    - syslog host must accept UDP 514
+!    - production: move the log collector into management VLAN 30 and point
+!      "logging host" there instead of the servers VLAN
+!    - production NTP: Windows DC (AD) is the authoritative time source;
+!      point devices at it and demote the RTR-EDGE "ntp master".
+!
+! 4. Microsoft authentication (NPS + AD) cannot run in Packet Tracer.
+!    In PT these point at PT's built-in AAA/RADIUS server. The real
+!    NPS-to-AD integration is demonstrated in the VM lab.
