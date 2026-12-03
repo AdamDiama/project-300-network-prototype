@@ -287,8 +287,7 @@ SELECT
 FROM SecurityAudit.MFAuthTBL;
 GO
 
-IF DATABASE_PRINCIPAL_ID(N'EmployeeReadOnlyRole') IS NULL
-    CREATE ROLE EmployeeReadOnlyRole;
+CREATE ROLE EmployeeReadOnlyRole;
 GO
 
 GRANT SELECT ON SCHEMA::Reporting TO EmployeeReadOnlyRole;
@@ -298,8 +297,7 @@ DENY ALTER ON SCHEMA::Banking TO EmployeeReadOnlyRole;
 DENY ALTER ON SCHEMA::SecurityAudit TO EmployeeReadOnlyRole;
 GO
 
-IF DATABASE_PRINCIPAL_ID(N'OLBAppServiceRole') IS NULL
-    CREATE ROLE OLBAppServiceRole;
+CREATE ROLE OLBAppServiceRole;
 GO
 
 GRANT SELECT ON Banking.CustomerTBL TO OLBAppServiceRole;
